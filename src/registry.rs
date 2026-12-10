@@ -132,6 +132,15 @@ pub fn load_string(name: &str, size: usize) -> Option<Vec<u8>> {
     }
 }
 
+/// `save_value` for several values, with one write of the file.
+pub fn save_values(vals: &[(&str, u32)]) {
+    let mut r = reg();
+    for &(name, v) in vals {
+        r.values.insert(name.to_string(), Value::Dword(v));
+    }
+    r.save();
+}
+
 /// Ordinal_425 (0x410226) SRegSaveString.
 pub fn save_string(name: &str, s: &[u8]) {
     let mut r = reg();
