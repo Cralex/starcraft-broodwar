@@ -7,6 +7,8 @@ use std::path::Path;
 
 pub struct Storage {
     archives: Vec<Mpq>,
+    /// The install directory, for files kept outside the archives (None in the browser).
+    dir: Option<std::path::PathBuf>,
 }
 
 /// Archives by priority; the later two are the CD images (optional).
@@ -26,13 +28,13 @@ impl Storage {
         if archives.is_empty() {
             return Err(io::Error::new(io::ErrorKind::NotFound, format!("no StarCraft archives in {}", dir.display())));
         }
-        Ok(Storage { archives })
+        Ok(Storage { archives, dir: Some(dir.to_path_buf()) })
     }
 
     /// The browser build: storm.dll and the archives' bytes, already in priority order.
     pub fn from_mem(storm: &[u8], archives: Vec<Vec<u8>>) -> io::Result<Storage> {
         crate::storm::load(storm)?;
-        Ok(Storage { archives: archives.into_iter().map(Mpq::new).collect::<io::Result<_>>()? })
+        Ok(Storage { archives: archives.into_iter().map(Mpq::new).collect::<io::Result<_>>()?, dir: None })
     }
 
     /// Read `name` ("unit/terran/marine.grp" or with backslashes) from the first
@@ -43,6 +45,13 @@ impl Storage {
             match a.read(&name) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 r => return r,
+            }
+        }
+        // Storm also opens a file from the install directory when no archive has it: some
+        // releases ship font\font.gid and the fonts as loose files.
+        if let Some(d) = &self.dir {
+            if let Ok(data) = std::fs::read(d.join(name.replace('\\', "/"))) {
+                return Ok(data);
             }
         }
         Err(io::Error::new(io::ErrorKind::NotFound, name))
