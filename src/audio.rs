@@ -16,7 +16,9 @@ pub struct Audio {
     #[cfg(target_arch = "wasm32")]
     mixer: rodio::mixer::Mixer,
     names: Vec<String>,
-    cache: RefCell<HashMap<u16, Option<Arc<[u8]>>>>,
+    cache: RefCell<HashMap<u16, Option<Arc<Pcm>>>>,
+    /// Starts sound effects on the effects source (`SfxSource`).
+    sfx: std::sync::mpsc::Sender<SfxVoice>,
     music: Option<rodio::Player>,
     /// 0x6d5bb0: the track playing (index into the 0x512bb8 table).
     music_track: u32,
@@ -48,18 +50,172 @@ pub struct Audio {
 
 /// Wall clock in ms (std has no clock on wasm32).
 fn now_ms() -> u128 {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
     return web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |t| t.as_millis());
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
     return js_sys::Date::now() as u128;
 }
 
 struct Slot {
-    player: rodio::Player,
+    player: Voice,
     unit: Option<u32>,
     flags: u8,
     priority: u8,
     id: u16,
+}
+
+/// A sound effect decoded once (the cache keeps it): 16-bit samples (the wav files' own;
+/// 8-bit ones are widened) interleaved by `channels`.
+struct Pcm {
+    data: Box<[i16]>,
+    channels: usize,
+    rate: u32,
+}
+
+impl Pcm {
+    fn decode(wav: Arc<[u8]>) -> Option<Pcm> {
+        let src = rodio::Decoder::new(Cursor::new(wav)).ok()?;
+        let (channels, rate) = (src.channels().get() as usize, src.sample_rate().get());
+        Some(Pcm { data: src.map(|x| (x.clamp(-1.0, 1.0) * 32767.0) as i16).collect(), channels, rate })
+    }
+}
+
+/// Ours: a playing sound effect's state, shared by its slot and the effects source.
+#[derive(Default)]
+struct VoiceState {
+    stop: std::sync::atomic::AtomicBool,
+    done: std::sync::atomic::AtomicBool,
+}
+
+/// A slot's sound (what a rodio `Player` was per sound): `empty` once it ended or stopped.
+struct Voice(Arc<VoiceState>);
+
+impl Voice {
+    fn empty(&self) -> bool {
+        self.0.done.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    fn stop(&self) {
+        self.0.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Ours: one mixer source plays every sound effect, straight from the decoded samples with
+/// each sound's left/right gains (DirectSound's volume and pan). A rodio `Player` per sound
+/// sent each sample through about ten wrapper sources and a rate converter, and a finished
+/// one kept mixing silence until its slot was reused: with a group attacking, the mixing
+/// took much of a frame on slow machines (DOS).
+struct SfxSource {
+    new: std::sync::mpsc::Receiver<SfxVoice>,
+    voices: Vec<SfxVoice>,
+    /// The right channel's sample of the frame `next` is in, once the left one was given.
+    right: Option<f32>,
+    /// Frames until the next check for new and stopped voices.
+    check: u32,
+    open: bool,
+}
+
+struct SfxVoice {
+    pcm: Arc<Pcm>,
+    /// The position in source frames, 16.16 fixed point, and the step per output frame.
+    pos: u64,
+    step: u64,
+    /// Left and right, with the scale of the 16-bit samples.
+    gains: (f32, f32),
+    state: Arc<VoiceState>,
+}
+
+impl SfxVoice {
+    /// The next output frame, or None at the end.
+    #[inline]
+    fn frame(&mut self) -> Option<(f32, f32)> {
+        let (i, ch) = ((self.pos >> 16) as usize, self.pcm.channels);
+        let d = &self.pcm.data;
+        let at = |i: usize| -> Option<(f32, f32)> {
+            if ch == 1 {
+                let s = *d.get(i)? as f32;
+                Some((s, s))
+            } else {
+                Some((*d.get(i * ch)? as f32, *d.get(i * ch + 1)? as f32))
+            }
+        };
+        let (mut l, mut r) = at(i)?;
+        // Another rate than the output's: linear between this sample and the next.
+        if self.step != 1 << 16 {
+            let f = (self.pos & 0xffff) as f32 / 65536.0;
+            if let Some((l2, r2)) = at(i + 1) {
+                l += (l2 - l) * f;
+                r += (r2 - r) * f;
+            }
+        }
+        self.pos += self.step;
+        Some((l * self.gains.0, r * self.gains.1))
+    }
+}
+
+/// The effects source's output rate (the game's sounds are 22050 Hz).
+const SFX_RATE: u32 = 22050;
+
+impl Iterator for SfxSource {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        if let Some(r) = self.right.take() {
+            return Some(r);
+        }
+        if self.check == 0 {
+            self.check = 64;
+            loop {
+                match self.new.try_recv() {
+                    Ok(v) => self.voices.push(v),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        self.open = false;
+                        break;
+                    }
+                }
+            }
+            self.voices.retain(|v| {
+                let stop = v.state.stop.load(std::sync::atomic::Ordering::Relaxed);
+                if stop {
+                    v.state.done.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                !stop
+            });
+            if !self.open && self.voices.is_empty() {
+                return None;
+            }
+        }
+        self.check -= 1;
+        let (mut l, mut r) = (0.0, 0.0);
+        self.voices.retain_mut(|v| match v.frame() {
+            Some((a, b)) => {
+                l += a;
+                r += b;
+                true
+            }
+            None => {
+                v.state.done.store(true, std::sync::atomic::Ordering::Relaxed);
+                false
+            }
+        });
+        self.right = Some(r);
+        Some(l)
+    }
+}
+
+impl Source for SfxSource {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+    fn channels(&self) -> rodio::ChannelCount {
+        std::num::NonZero::new(2).unwrap()
+    }
+    fn sample_rate(&self) -> rodio::SampleRate {
+        std::num::NonZero::new(SFX_RATE).unwrap()
+    }
+    fn total_duration(&self) -> Option<std::time::Duration> {
+        None
+    }
 }
 
 /// 0x5008f0 is at file offset 0x1008f0 of StarCraft.exe (int32[100]); a linear
@@ -127,39 +283,62 @@ pub fn game_start_track(race: usize) -> u32 {
 }
 
 /// The browser's output rate and channels (the page's AudioContext resamples).
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
 pub const WEB_RATE: u32 = 44100;
+/// DOS (wasi): the Sound Blaster's rate; half the browser's, to halve the mixing work on
+/// the slower machine (the game's sounds are 22050 Hz and below).
+#[cfg(target_os = "wasi")]
+pub const WEB_RATE: u32 = 22050;
 
 #[cfg(target_arch = "wasm32")]
 thread_local! {
     /// The mixer's output (one per worker: every `Audio` shares the mixer, as the native
     /// build's windows share the device).
-    static WEB_OUT: RefCell<Option<(rodio::mixer::Mixer, rodio::mixer::MixerSource)>> = const { RefCell::new(None) };
+    static WEB_OUT: RefCell<Option<(rodio::mixer::Mixer, rodio::mixer::MixerSource, std::sync::mpsc::Sender<SfxVoice>)>> = const { RefCell::new(None) };
 }
 
 #[cfg(target_arch = "wasm32")]
-fn web_mixer() -> rodio::mixer::Mixer {
+fn web_mixer() -> (rodio::mixer::Mixer, std::sync::mpsc::Sender<SfxVoice>) {
     WEB_OUT.with(|o| {
-        o.borrow_mut()
-            .get_or_insert_with(|| {
-                let (m, src) = rodio::mixer::mixer(std::num::NonZero::new(2).unwrap(), std::num::NonZero::new(WEB_RATE).unwrap());
-                // A silent source keeps the mixer producing samples between sounds.
-                m.add(rodio::source::Zero::new(std::num::NonZero::new(2).unwrap(), std::num::NonZero::new(WEB_RATE).unwrap()));
-                (m, src)
-            })
-            .0
-            .clone()
+        let mut o = o.borrow_mut();
+        let (m, _, sfx) = o.get_or_insert_with(|| {
+            let (m, src) = rodio::mixer::mixer(std::num::NonZero::new(2).unwrap(), std::num::NonZero::new(WEB_RATE).unwrap());
+            // The effects source never ends (its sender stays here), which keeps the mixer
+            // producing samples between sounds.
+            let (sfx, new) = std::sync::mpsc::channel();
+            m.add(SfxSource { new, voices: Vec::new(), right: None, check: 0, open: true });
+            (m, src, sfx)
+        });
+        (m.clone(), sfx.clone())
     })
 }
 
 /// The next `frames` stereo frames of the mixer (interleaved f32; silence before any sound),
 /// for the page to play (web/game.js).
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn audio_take(frames: u32) -> Vec<f32> {
     WEB_OUT.with(|o| match o.borrow_mut().as_mut() {
-        Some((_, src)) => (0..frames * 2).map(|_| src.next().unwrap_or(0.0)).collect(),
+        Some((_, src, _)) => (0..frames * 2).map(|_| src.next().unwrap_or(0.0)).collect(),
         None => vec![0.0; frames as usize * 2],
+    })
+}
+
+/// DOS (wasi, wasm2c): the host's sound driver pulls `frames` stereo frames of the mixer as
+/// interleaved i16 into a buffer owned here, and gets its address back (null when no
+/// `Audio` has opened the mixer yet).
+#[cfg(target_os = "wasi")]
+#[unsafe(no_mangle)]
+pub extern "C" fn scbw_audio_take(frames: u32) -> *const i16 {
+    thread_local! { static BUF: RefCell<Vec<i16>> = const { RefCell::new(Vec::new()) }; }
+    WEB_OUT.with(|o| match o.borrow_mut().as_mut() {
+        Some((_, src, _)) => BUF.with(|b| {
+            let mut b = b.borrow_mut();
+            b.clear();
+            b.extend((0..frames * 2).map(|_| (src.next().unwrap_or(0.0).clamp(-1.0, 1.0) * 32767.0) as i16));
+            b.as_ptr()
+        }),
+        None => std::ptr::null(),
     })
 }
 
@@ -184,14 +363,20 @@ impl Audio {
         #[cfg(not(target_arch = "wasm32"))]
         sink.log_on_drop(false);
         #[cfg(target_arch = "wasm32")]
-        let mixer = web_mixer();
+        let (mixer, sfx) = web_mixer();
         let names = dat::parse_tbl(&files.read("arr/sfxdata.tbl").ok()?);
+        #[cfg(not(target_arch = "wasm32"))]
+        let sfx = {
+            let (sfx, new) = std::sync::mpsc::channel();
+            sink.mixer().add(SfxSource { new, voices: Vec::new(), right: None, check: 0, open: true });
+            sfx
+        };
         Some(Audio {
             #[cfg(not(target_arch = "wasm32"))]
             sink,
             #[cfg(target_arch = "wasm32")]
             mixer,
-            names, cache: RefCell::new(HashMap::new()), music: None, music_track: 0, music_checked: 0, volumes: (25, 50), credits_volume: None, fade_in: None, music_started: true, speech_muted: false, music_duck: false,
+            names, cache: RefCell::new(HashMap::new()), sfx, music: None, music_track: 0, music_checked: 0, volumes: (25, 50), credits_volume: None, fade_in: None, music_started: true, speech_muted: false, music_duck: false,
             table: volume_table(), slots: RefCell::new(Default::default()), last: RefCell::new(HashMap::new()), files: RefCell::new(Vec::new()) })
     }
 
@@ -201,14 +386,15 @@ impl Audio {
     /// frees round-robin down to the 0x5129b8 memory budget; 0x4bbe50 waits for loads and
     /// 0x4bbf50 clears the flag-8 'pending' marks and frees finished buffers (alloc_slot
     /// does the latter). Memory management only, inaudible.
-    fn wav(&self, files: &Storage, dat: &Dat, id: u16) -> Option<Arc<[u8]>> {
+    fn wav(&self, files: &Storage, dat: &Dat, id: u16) -> Option<Arc<Pcm>> {
         self.cache
             .borrow_mut()
             .entry(id)
             .or_insert_with(|| {
                 let file = *dat.sfxdata.file.get(id as usize)? as usize;
                 let name = self.names.get(file.checked_sub(1)?)?;
-                files.read(&format!("sound/{}", name.replace('\\', "/"))).ok().map(Arc::from)
+                let wav = files.read(&format!("sound/{}", name.replace('\\', "/"))).ok()?;
+                Pcm::decode(Arc::from(wav)).map(Arc::new)
             })
             .clone()
     }
@@ -317,27 +503,18 @@ impl Audio {
         if self.last.borrow().get(&id).is_some_and(|&t| now < t + 80) {
             return;
         }
-        let Some(data) = self.wav(files, dat, id) else { return };
-        let Ok(src) = rodio::Decoder::new(Cursor::new(data)) else { return };
+        let Some(pcm) = self.wav(files, dat, id) else { return };
         let priority = dat.sfxdata.priority.get(id as usize).copied().unwrap_or(0);
         let Some(i) = self.alloc_slot(priority) else { return };
         let g = if atten <= -10000 { 0.0 } else { 10f32.powf(atten as f32 / 2000.0) };
         let far = 10f32.powf(-(pan.abs() as f32) / 2000.0);
-        let (ch, rate) = (src.channels(), src.sample_rate());
-        let player = rodio::Player::connect_new(self.mixer());
-        if pan == 0 || ch.get() > 2 {
-            player.append(src.amplify(g));
-        } else {
-            let (l, r) = if pan < 0 { (1.0, far) } else { (far, 1.0) };
-            // A mono sound becomes stereo so the far side can be quieter.
-            let v: Vec<f32> = if ch.get() == 1 {
-                src.flat_map(|x| [x * g * l, x * g * r]).collect()
-            } else {
-                src.enumerate().map(|(i, x)| x * g * if i % 2 == 0 { l } else { r }).collect()
-            };
-            let two = std::num::NonZero::new(2).unwrap();
-            player.append(rodio::buffer::SamplesBuffer::new(two, rate, v));
-        }
+        // The side away from the sound is quieter (a sound of more than two channels was
+        // never panned; its first two play).
+        let (l, r) = if pan == 0 || pcm.channels > 2 { (1.0, 1.0) } else if pan < 0 { (1.0, far) } else { (far, 1.0) };
+        let state = Arc::new(VoiceState::default());
+        let step = ((pcm.rate as u64) << 16) / SFX_RATE as u64;
+        let _ = self.sfx.send(SfxVoice { pcm, pos: 0, step, gains: (g * l / 32767.0, g * r / 32767.0), state: state.clone() });
+        let player = Voice(state);
         self.last.borrow_mut().insert(id, now);
         self.slots.borrow_mut()[i] = Some(Slot { player, unit, flags, priority, id });
     }
@@ -490,8 +667,9 @@ impl Audio {
     }
 
     pub fn play_music(&mut self, files: &Storage, path: &str) {
-        let Ok(data) = files.read(path) else { return };
-        let Ok(src) = rodio::Decoder::new_looped(Cursor::new(Arc::<[u8]>::from(data))) else { return };
+        // Streamed (12 MB for the title track): read whole, it held up the first frame.
+        let Ok(data) = files.stream(path) else { return };
+        let Ok(src) = rodio::Decoder::new_looped(data) else { return };
         let player = rodio::Player::connect_new(self.mixer());
         player.set_volume(self.volumes.0 as f32 / 50.0);
         player.append(src);
@@ -508,8 +686,8 @@ impl Audio {
         self.music_duck = false; // 0x4a6140 clears 0x6d5bbd when it starts the stream (0x4a5e70 false)
         self.music = None; // 0x4a6140: Ordinal_257 / 253 close the old stream
         let Some((path, _)) = game_track(i) else { return };
-        let Ok(data) = files.read(path) else { return };
-        let Ok(src) = rodio::Decoder::new(Cursor::new(Arc::<[u8]>::from(data))) else { return };
+        let Ok(data) = files.stream(path) else { return };
+        let Ok(src) = rodio::Decoder::new(data) else { return };
         let player = rodio::Player::connect_new(self.mixer());
         player.set_volume(self.volumes.0 as f32 / 50.0);
         player.append(src);
@@ -565,4 +743,38 @@ pub fn duration_ms(files: &Storage, dat: &Dat, id: u16) -> Option<u32> {
     let wav = files.read(&format!("sound/{}", name.replace('\\', "/"))).ok()?;
     let src = rodio::Decoder::new(Cursor::new(wav)).ok()?;
     Some(src.total_duration()?.as_millis() as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sfx_source_mixes_and_ends() {
+        let (tx, new) = std::sync::mpsc::channel();
+        let mut src = SfxSource { new, voices: Vec::new(), right: None, check: 0, open: true };
+        let voice = |data: Vec<i16>, channels, gains| {
+            let state = Arc::new(VoiceState::default());
+            let pcm = Arc::new(Pcm { data: data.into(), channels, rate: SFX_RATE });
+            tx.send(SfxVoice { pcm, pos: 0, step: 1 << 16, gains, state: state.clone() }).unwrap();
+            Voice(state)
+        };
+        let a = voice(vec![100, 200], 1, (1.0, 0.5));
+        let b = voice(vec![10, 20, 30, 40, 50, 60], 2, (1.0, 1.0));
+        let out: Vec<f32> = (0..8).map(|_| src.next().unwrap()).collect();
+        assert_eq!(out, [110.0, 70.0, 230.0, 140.0, 50.0, 60.0, 0.0, 0.0]);
+        assert!(a.empty() && b.empty());
+        let c = voice(vec![1; 1000], 1, (1.0, 1.0));
+        for _ in 0..128 {
+            src.next();
+        }
+        assert!(!c.empty());
+        c.stop();
+        for _ in 0..128 {
+            src.next();
+        }
+        assert!(c.empty());
+        drop(tx);
+        assert!((0..256).any(|_| src.next().is_none()));
+    }
 }

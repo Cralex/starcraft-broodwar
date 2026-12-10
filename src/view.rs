@@ -2728,6 +2728,18 @@ pub fn compose_with_cursor(
     if let Some(ui) = ui {
         draw_hud(scene, ui, vx, vy, cursor, menu, idx);
     }
+    palettize(idx, &pal, out);
+}
+
+/// `idx` in the palette `pal` as 0RGB into `out`. DOS (wasi): the 8-bit frame goes to the
+/// window as it is instead (a 256-color screen mode), and `out` is left alone.
+pub fn palettize(idx: &[u8], pal: &[[u8; 3]; 256], out: &mut [u32]) {
+    #[cfg(target_os = "wasi")]
+    {
+        let _ = out;
+        minifb::set_indexed_frame(idx, pal);
+    }
+    #[cfg(not(target_os = "wasi"))]
     for (o, &i) in out.iter_mut().zip(idx.iter()) {
         let [r, g, b] = pal[i as usize];
         *o = (r as u32) << 16 | (g as u32) << 8 | b as u32;
@@ -3424,7 +3436,7 @@ fn screenshot(scene: &mut Scene, ui: Option<&crate::ui::Ui>, idx: &[u8]) {
 
 /// Show a 0RGB frame. minifb's web canvas takes the buffer's bytes as RGBA instead.
 pub(crate) fn present(win: &mut minifb::Window, rgb: &[u32], w: usize, h: usize) -> io::Result<()> {
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
     let rgb = &rgb.iter().map(|&c| 0xff00_0000 | (c & 0xff) << 16 | (c & 0xff00) | (c >> 16 & 0xff)).collect::<Vec<u32>>();
     win.update_with_buffer(rgb, w, h).map_err(|e| io::Error::other(e.to_string()))
 }

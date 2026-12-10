@@ -148,6 +148,8 @@ impl Source {
 
 pub struct Mpq {
     data: Source,
+    /// The archive's file (`open`), for streams to open again.
+    path: Option<std::path::PathBuf>,
     base: usize,
     sector_size: usize,
     hashes: Vec<[u32; 4]>, // nameA, nameB, locale|platform, block index
@@ -190,40 +192,78 @@ impl Mpq {
         let bt = table(bt_pos, bt_n, "(block table)")?;
         let hashes = ht.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect();
         let blocks = bt.chunks_exact(4).map(|c| Block { pos: c[0], csize: c[1], size: c[2], flags: c[3] }).collect();
-        Ok(Mpq { data, base, sector_size, hashes, blocks })
+        Ok(Mpq { data, path: None, base, sector_size, hashes, blocks })
     }
 
     /// Open an archive file, reading its files from disk on demand.
     pub fn open(path: &std::path::Path) -> io::Result<Mpq> {
         let f = File::open(path)?;
         let n = f.metadata()?.len();
-        Mpq::from_source(Source::File(Mutex::new(f), n))
+        let mut m = Mpq::from_source(Source::File(Mutex::new(f), n))?;
+        m.path = Some(path.to_path_buf());
+        Ok(m)
     }
 
-    pub fn read(&self, name: &str) -> io::Result<Vec<u8>> {
+    /// The block of `name`, if the archive has it.
+    fn find(&self, name: &str) -> io::Result<&Block> {
+        let not_found = || io::Error::new(io::ErrorKind::NotFound, name.to_string());
         let n = self.hashes.len();
         if n == 0 {
-            return Err(io::Error::new(io::ErrorKind::NotFound, name.to_string()));
+            return Err(not_found());
         }
         let start = hash(name, 0) as usize % n;
         let (a, b) = (hash(name, 1), hash(name, 2));
-        let mut bi = None;
         for i in 0..n {
             let h = &self.hashes[(start + i) % n];
             if h[3] == 0xFFFF_FFFF {
                 break;
             }
             if h[0] == a && h[1] == b {
-                // A block index with top bits set (map protectors) wraps as Storm's
-                // index * 16 does.
-                bi = Some((h[3].wrapping_mul(16) / 16) as usize);
-                break;
+                let blk = self.blocks.get((h[3].wrapping_mul(16) / 16) as usize).ok_or_else(not_found)?;
+                return if blk.flags & F_EXISTS != 0 { Ok(blk) } else { Err(not_found()) };
             }
         }
-        let blk = bi.and_then(|i| self.blocks.get(i)).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, name.to_string()))?;
-        if blk.flags & F_EXISTS == 0 {
-            return Err(io::Error::new(io::ErrorKind::NotFound, name.to_string()));
+        Err(not_found())
+    }
+
+    /// `name` read a sector at a time as it is read (`MpqStream`), from its own handle on
+    /// the archive file: for long files played as they are read (music). None when the
+    /// archive is in memory or the file is one unit (read it whole).
+    /// Ours: Storm streams music this way (SFileOpenFile and reads, not one read).
+    pub fn stream(&self, name: &str) -> io::Result<Option<MpqStream>> {
+        let blk = self.find(name)?;
+        let Some(path) = &self.path else { return Ok(None) };
+        if blk.flags & F_SINGLE != 0 {
+            return Ok(None);
         }
+        let mut key = 0;
+        if blk.flags & F_ENCRYPTED != 0 {
+            let base_name = name.rsplit(['\\', '/']).next().unwrap();
+            key = hash(base_name, 3);
+            if blk.flags & F_FIX_KEY != 0 {
+                key = (key.wrapping_add(blk.pos)) ^ blk.size;
+            }
+        }
+        let size = blk.size as usize;
+        let nsec = size.div_ceil(self.sector_size);
+        let start = (self.base + blk.pos as usize) as u64;
+        let offs = if blk.flags & (F_IMPLODE | F_COMPRESS) == 0 {
+            // Uncompressed: the sectors are contiguous, with no offset table.
+            (0..=nsec).map(|i| (i * self.sector_size).min(size) as u32).collect()
+        } else {
+            let mut offs = self.data.get(start as usize, (nsec + 1) * 4)?;
+            if key != 0 {
+                decrypt_bytes(&mut offs, key.wrapping_sub(1));
+            }
+            offs.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect()
+        };
+        Ok(Some(MpqStream { file: File::open(path)?, start, offs, key, flags: blk.flags, size, sector_size: self.sector_size, pos: 0, sector: None }))
+    }
+
+    pub fn read(&self, name: &str) -> io::Result<Vec<u8>> {
+        // (A block index with top bits set, from map protectors, wraps as Storm's
+        // index * 16 does: `find`.)
+        let blk = self.find(name)?;
         if std::env::var_os("SCBW_MPQ_DEBUG").is_some() {
             eprintln!("{name}: pos {:#x} csize {} size {} flags {:#x}", blk.pos, blk.csize, blk.size, blk.flags);
         }
@@ -278,12 +318,95 @@ impl Mpq {
     }
 }
 
+/// A compressed multi-sector file of an archive on disk, decompressed a sector at a time as
+/// it is read (`Mpq::stream`).
+pub struct MpqStream {
+    file: File,
+    /// The file's start in the archive (its sector offset table).
+    start: u64,
+    offs: Vec<u32>,
+    key: u32,
+    flags: u32,
+    size: usize,
+    sector_size: usize,
+    pos: usize,
+    /// The last sector decompressed: its index and bytes.
+    sector: Option<(usize, Vec<u8>)>,
+}
+
+impl MpqStream {
+    fn load(&mut self, i: usize) -> io::Result<()> {
+        if self.sector.as_ref().is_some_and(|s| s.0 == i) {
+            return Ok(());
+        }
+        let (a, b) = (self.offs[i] as u64, self.offs[i + 1] as u64);
+        let mut c = vec![0; b.checked_sub(a).ok_or_else(|| err("bad sector"))? as usize];
+        self.file.seek(SeekFrom::Start(self.start + a))?;
+        self.file.read_exact(&mut c)?;
+        if self.key != 0 {
+            decrypt_bytes(&mut c, self.key.wrapping_add(i as u32));
+        }
+        let want = (self.size - i * self.sector_size).min(self.sector_size);
+        self.sector = Some((i, decompress(&c, want, self.flags)?));
+        Ok(())
+    }
+}
+
+impl Read for MpqStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.pos >= self.size || buf.is_empty() {
+            return Ok(0);
+        }
+        let i = self.pos / self.sector_size;
+        self.load(i)?;
+        let s = &self.sector.as_ref().unwrap().1;
+        let at = self.pos - i * self.sector_size;
+        let n = buf.len().min(s.len().saturating_sub(at));
+        buf[..n].copy_from_slice(&s[at..at + n]);
+        self.pos += n;
+        Ok(n)
+    }
+}
+
+impl Seek for MpqStream {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let p = match to {
+            SeekFrom::Start(p) => p as i64,
+            SeekFrom::Current(d) => self.pos as i64 + d,
+            SeekFrom::End(d) => self.size as i64 + d,
+        };
+        if p < 0 {
+            return Err(err("seek before the start"));
+        }
+        self.pos = p as usize;
+        Ok(p as u64)
+    }
+}
+
+/// PKWare DCL data (`blast`); SCBW_BLAST_CHECK (tests): also through the `explode` crate,
+/// and a difference is reported.
+fn explode(c: &[u8], want: usize) -> io::Result<Vec<u8>> {
+    let ours = crate::blast::explode_sized(c, want).map_err(|e| err(format!("explode: {e:?}")));
+    if std::env::var_os("SCBW_BLAST_CHECK").is_some() {
+        let theirs = explode::explode(c).map_err(|e| err(format!("explode: {e:?}")));
+        match (&ours, &theirs) {
+            (Ok(a), Ok(b)) if a == b => eprintln!("blast check: ok {} -> {}", c.len(), a.len()),
+            _ => eprintln!("blast check: DIFFERENT {} bytes: ours {:?} theirs {:?}", c.len(), ours.as_ref().map(|v| v.len()), theirs.as_ref().map(|v| v.len())),
+        }
+    }
+    ours
+}
+
 fn decompress(c: &[u8], want: usize, flags: u32) -> io::Result<Vec<u8>> {
+    // DOS: a sector at a time the host may refill the sound card, so long loads (a briefing's
+    // speech, a mission) don't run it dry. It does nothing when the mixer itself is reading.
+    #[cfg(target_os = "wasi")]
+    minifb::pump_audio();
     if c.len() >= want {
         return Ok(c[..want].to_vec());
     }
     if flags & F_IMPLODE != 0 {
-        return explode::explode(c).map_err(|e| err(format!("explode: {e:?}")));
+        return explode(c, want);
     }
     if flags & F_COMPRESS == 0 {
         return Ok(c.to_vec());
@@ -298,7 +421,7 @@ fn decompress(c: &[u8], want: usize, flags: u32) -> io::Result<Vec<u8>> {
         d = out;
     }
     if mask & 0x08 != 0 {
-        d = explode::explode(&d).map_err(|e| err(format!("explode: {e:?}")))?;
+        d = explode(&d, want)?;
     }
     if mask & 0x01 != 0 {
         d = crate::storm::huffman_decompress(&d, want)?;

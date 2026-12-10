@@ -165,7 +165,10 @@ pub struct Smk {
     flags: u32,
     sizes: Vec<usize>,
     types: Vec<u8>,
+    /// The whole file (`parse`), or only its header and trees (`parse_stream`).
     data: Vec<u8>,
+    /// The file, each frame read from it as it is decoded (`parse_stream`).
+    stream: Option<crate::storage::Stream>,
     /// Offset of frame 0's data.
     start: usize,
     mmap: Tree16,
@@ -223,7 +226,54 @@ impl Smk {
         let ty = Tree16::read(&mut b);
         let start = o + trees;
         let hh = if flags & 6 != 0 { h * 2 } else { h };
-        Some(Smk { w, h: hh, frames, ms, v4, flags, sizes, types, start, mmap, mclr, full, ty, pixels: vec![0; w * hh], palette: [[0; 3]; 256], next: 0, offset: start, audio_rate: u32_at(0x48).unwrap_or(0), want_audio: false, audio: Vec::new(), data })
+        Some(Smk { w, h: hh, frames, ms, v4, flags, sizes, types, start, mmap, mclr, full, ty, pixels: vec![0; w * hh], palette: [[0; 3]; 256], next: 0, offset: start, audio_rate: u32_at(0x48).unwrap_or(0), want_audio: false, audio: Vec::new(), data, stream: None })
+    }
+
+    /// `parse` reading only the header and trees from `s`; the frames are read from it as
+    /// they are decoded (a movie is up to 150 MB: read whole, it took 10 s on DOS, with a
+    /// black screen, before the first frame).
+    pub fn parse_stream(mut s: crate::storage::Stream) -> Option<Smk> {
+        use std::io::Read;
+        let mut head = vec![0u8; 0x68];
+        s.read_exact(&mut head).ok()?;
+        let u32_at = |d: &[u8], o: usize| u32::from_le_bytes(d[o..o + 4].try_into().unwrap()) as usize;
+        let n = u32_at(&head, 12) + (u32_at(&head, 20) & 1);
+        let rest = n * 5 + u32_at(&head, 0x34);
+        if rest > 64 << 20 {
+            return None;
+        }
+        let mut more = vec![0u8; rest];
+        s.read_exact(&mut more).ok()?;
+        head.extend(more);
+        let mut v = Smk::parse(head)?;
+        v.stream = Some(s);
+        Some(v)
+    }
+
+    /// Frame `i`'s bytes (`size` from `offset`), from the stream or the whole file.
+    fn frame_bytes(&mut self, size: usize) -> Vec<u8> {
+        use std::io::{Read, Seek, SeekFrom};
+        match &mut self.stream {
+            Some(s) => {
+                let mut b = vec![0u8; size];
+                if s.seek(SeekFrom::Start(self.offset as u64)).is_err() {
+                    return Vec::new();
+                }
+                let mut got = 0;
+                while got < size {
+                    match s.read(&mut b[got..]) {
+                        Ok(0) | Err(_) => break,
+                        Ok(k) => got += k,
+                    }
+                }
+                b.truncate(got);
+                b
+            }
+            None => {
+                let len = self.data.len();
+                self.data[self.offset.min(len)..(self.offset + size).min(len)].to_vec()
+            }
+        }
     }
 
     /// Decodes the next frame; false after the last.
@@ -233,24 +283,23 @@ impl Smk {
         }
         let i = self.next;
         let size = self.sizes[i] & !3;
-        let end = (self.offset + size).min(self.data.len());
-        let mut p = self.offset;
+        let f = self.frame_bytes(size);
+        let end = f.len();
+        let mut p = 0;
         if self.types[i] & 1 != 0 {
-            p = self.palette_chunk(p);
+            p = self.palette_chunk(&f, p);
         }
         for track in 0..7 {
             if self.types[i] & (2 << track) != 0 {
-                let n = self.data.get(p..p + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap())) as usize;
+                let n = f.get(p..p + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap())) as usize;
                 if track == 0 && self.want_audio && self.audio_rate & 0x40000000 != 0 {
-                    let d = self.data[p.min(end)..(p + n).min(end)].to_vec();
-                    self.audio_chunk(&d);
+                    self.audio_chunk(&f[p.min(end)..(p + n).min(end)]);
                 }
                 p += n.max(4);
             }
         }
         if p < end {
-            let d = self.data[p..end].to_vec();
-            self.video(&d);
+            self.video(&f[p..end]);
         }
         self.offset += size;
         self.next += 1;
@@ -313,20 +362,21 @@ impl Smk {
         }
     }
 
-    fn palette_chunk(&mut self, p: usize) -> usize {
-        let len = self.data.get(p).copied().unwrap_or(0) as usize * 4;
+    /// The palette chunk at `p` of the frame's bytes `f`.
+    fn palette_chunk(&mut self, f: &[u8], p: usize) -> usize {
+        let len = f.get(p).copied().unwrap_or(0) as usize * 4;
         let old = self.palette;
         let mut q = p + 1;
         let end = p + len;
         let mut i = 0;
         while i < 256 && q < end {
-            let t = self.data[q];
+            let t = f.get(q).copied().unwrap_or(0);
             q += 1;
             if t & 0x80 != 0 {
                 i += (t & 0x7f) as usize + 1;
             } else if t & 0x40 != 0 {
                 let n = (t & 0x3f) as usize + 1;
-                let mut src = self.data.get(q).copied().unwrap_or(0) as usize;
+                let mut src = f.get(q).copied().unwrap_or(0) as usize;
                 q += 1;
                 for _ in 0..n {
                     if i >= 256 || src >= 256 {
@@ -337,7 +387,7 @@ impl Smk {
                     src += 1;
                 }
             } else {
-                let (g, b) = (self.data.get(q).copied().unwrap_or(0), self.data.get(q + 1).copied().unwrap_or(0));
+                let (g, b) = (f.get(q).copied().unwrap_or(0), f.get(q + 1).copied().unwrap_or(0));
                 q += 2;
                 self.palette[i] = [pal6(t), pal6(g), pal6(b)];
                 i += 1;

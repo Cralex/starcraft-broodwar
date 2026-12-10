@@ -3337,7 +3337,7 @@ fn apply_audio(glue: &mut Glue, audio: Option<&mut crate::audio::Audio>, files: 
 /// The browser's front end (web.rs `glue_join`): the glue loop as one call per displayed
 /// frame (no cinematics, credits or replays); a game it starts runs inside it until it ends.
 /// `a` holds the storage the glue reads and the assets the game borrows.
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
 pub fn web_frame(a: *mut crate::view::Assets, mut glue: Glue) -> std::io::Result<impl FnMut() -> std::io::Result<bool>> {
     use minifb::{Window, WindowOptions};
     let (w, h) = (640usize, 480usize);
@@ -3435,10 +3435,7 @@ pub fn web_frame(a: *mut crate::view::Assets, mut glue: Glue) -> std::io::Result
         glue.tick(files, ms);
         last += std::time::Duration::from_millis(ms as u64);
         let pal = glue.draw(files, &mut idx);
-        for (o, &i) in rgb.iter_mut().zip(&idx) {
-            let [r, g, b] = pal[i as usize];
-            *o = (r as u32) << 16 | (g as u32) << 8 | b as u32;
-        }
+        crate::view::palettize(&idx, &pal, &mut rgb);
         let Some(win) = win.as_mut() else { return Ok(false) };
         input.pass(&mut glue, files, win);
         crate::view::present(win, &rgb, w, h)?;
@@ -3735,10 +3732,7 @@ pub fn run(files: &Storage, shot: Option<&str>) -> std::io::Result<()> {
         glue.tick(files, ms);
         last += std::time::Duration::from_millis(ms as u64);
         let pal = glue.draw(files, &mut idx);
-        for (o, &i) in rgb.iter_mut().zip(&idx) {
-            let [r, g, b] = pal[i as usize];
-            *o = (r as u32) << 16 | (g as u32) << 8 | b as u32;
-        }
+        crate::view::palettize(&idx, &pal, &mut rgb);
         let Some(win) = win.as_mut() else {
             // SCBW_GLUE_INPUT="c x y;k vk;t text;w ms;p x y;s file;seed n" (screenshot mode):
             // clicks, keys, typed text, waits, moves, shots and the next game's seed, one per

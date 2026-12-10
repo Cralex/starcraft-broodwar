@@ -1,6 +1,7 @@
 #![allow(dead_code)] // dat fields are consumed incrementally as game systems land
 
 mod audio;
+mod blast;
 mod chat;
 mod bw;
 mod campaign;
@@ -39,7 +40,7 @@ mod parallax;
 mod ui;
 mod view;
 mod voices;
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
 mod web;
 
 use std::path::PathBuf;
@@ -52,10 +53,10 @@ fn install_dir() -> PathBuf {
 }
 
 // The browser build starts from web::start instead.
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
 fn main() {}
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
 fn main() -> std::io::Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     // 0x4da8a0: the command line's "nosound" (DAT_006d11d0) skips the sound init 0x4bcb70; here

@@ -25,7 +25,7 @@ mod rate;
 use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, WindowHandle};
 use std::{ffi::c_void, fmt, time::Duration};
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
 use std::panic;
 
 #[cfg(target_os = "macos")]
@@ -40,8 +40,13 @@ use os::macos as imp;
 use os::posix as imp;
 #[cfg(target_os = "redox")]
 use os::redox as imp;
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
 use os::wasm as imp;
+#[cfg(target_os = "wasi")]
+use os::dos as imp;
+/// DOS: see `os::dos::set_indexed_frame` and `os::dos::pump_audio`.
+#[cfg(target_os = "wasi")]
+pub use os::dos::{audio_ahead, pump_audio, set_indexed_frame};
 #[cfg(target_os = "windows")]
 use os::windows as imp;
 
@@ -307,7 +312,7 @@ impl WindowOptions {
 }
 
 impl Window {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
     /// Opens up a new window
     ///
     /// # Examples
@@ -345,7 +350,7 @@ impl Window {
         imp::Window::new(name, width, height, opts).map(Window)
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
     /// Opens up a new window
     ///
     /// # Examples

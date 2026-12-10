@@ -1670,7 +1670,7 @@ impl Glue {
 
 /// A map named `name` in the install's maps directory or its download directory (native).
 fn local_map(name: &[u8]) -> Option<Vec<u8>> {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
     {
         let n = String::from_utf8_lossy(name).into_owned();
         let base = crate::install_dir().join("maps");

@@ -15,7 +15,7 @@ pub mod netrep;
 pub mod snet;
 pub mod statstr;
 pub mod transport;
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
 pub mod web_transport;
 
 /// Frames a peer may simulate past the first frame with a missing turn.

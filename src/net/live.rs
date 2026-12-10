@@ -375,17 +375,17 @@ fn select_worker(st: &crate::bw::State, player: u8) -> Vec<u8> {
 
 /// A diagnostic line: stderr natively, the console in the browser.
 fn elog(s: &str) {
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
     web_sys::console::warn_1(&s.into());
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
     eprintln!("{s}");
 }
 
 /// A result line: stdout natively, the console in the browser.
 fn say(s: &str) {
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
     web_sys::console::log_1(&s.into());
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
     println!("{s}");
 }
 

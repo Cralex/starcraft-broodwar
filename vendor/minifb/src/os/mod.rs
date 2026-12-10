@@ -10,7 +10,9 @@ pub mod macos;
 pub mod posix;
 #[cfg(target_os = "redox")]
 pub mod redox;
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
 pub mod wasm;
+#[cfg(target_os = "wasi")]
+pub mod dos;
 #[cfg(target_os = "windows")]
 pub mod windows;

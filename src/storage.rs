@@ -37,6 +37,21 @@ impl Storage {
         Ok(Storage { archives: archives.into_iter().map(Mpq::new).collect::<io::Result<_>>()?, dir: None })
     }
 
+    /// `name` as a stream read on demand (music: a whole track is megabytes, decompressed
+    /// as it plays); a file the archives keep whole or in memory is read whole.
+    pub fn stream(&self, name: &str) -> io::Result<Stream> {
+        let name = name.replace('/', "\\");
+        for a in &self.archives {
+            match a.stream(&name) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Ok(Some(s)) => return Ok(Stream::Mpq(s)),
+                Ok(None) => return Ok(Stream::Mem(io::Cursor::new(a.read(&name)?.into()))),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(Stream::Mem(io::Cursor::new(self.read(&name)?.into())))
+    }
+
     /// Read `name` ("unit/terran/marine.grp" or with backslashes) from the first
     /// archive that has it.
     pub fn read(&self, name: &str) -> io::Result<Vec<u8>> {
@@ -55,5 +70,29 @@ impl Storage {
             }
         }
         Err(io::Error::new(io::ErrorKind::NotFound, name))
+    }
+}
+
+/// A file of the game read as a stream (`Storage::stream`).
+pub enum Stream {
+    Mpq(crate::mpq::MpqStream),
+    Mem(io::Cursor<std::sync::Arc<[u8]>>),
+}
+
+impl io::Read for Stream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Stream::Mpq(s) => s.read(buf),
+            Stream::Mem(s) => s.read(buf),
+        }
+    }
+}
+
+impl io::Seek for Stream {
+    fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
+        match self {
+            Stream::Mpq(s) => s.seek(to),
+            Stream::Mem(s) => s.seek(to),
+        }
     }
 }

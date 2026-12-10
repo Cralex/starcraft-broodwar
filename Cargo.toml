@@ -14,7 +14,7 @@ png = "0.18.1"
 rodio = { version = "0.22.2", default-features = false, features = ["playback", "wav", "vorbis"] }
 
 # Browser build (web/build.sh): minifb draws into a canvas, cpal plays through WebAudio.
-[target.'cfg(target_arch = "wasm32")'.dependencies]
+[target.'cfg(all(target_arch = "wasm32", not(target_os = "wasi")))'.dependencies]
 cpal = { version = "0.17.3", features = ["wasm-bindgen"] }
 js-sys = "0.3.106"
 wasm-bindgen-futures = "0.4.79"

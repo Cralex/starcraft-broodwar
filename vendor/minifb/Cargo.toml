@@ -169,32 +169,32 @@ features = [
 [build-dependencies.cc]
 version = "1.0"
 
-[target.'cfg(not(any(target_os = "macos", target_os = "redox", windows, target_arch="wasm32")))'.dependencies.dlib]
+[target.'cfg(not(any(target_os = "macos", target_os = "redox", windows, target_arch="wasm32", target_os="wasi")))'.dependencies.dlib]
 version = "0.5"
 optional = true
 
-[target.'cfg(not(any(target_os = "macos", target_os = "redox", windows, target_arch="wasm32")))'.dependencies.lazy_static]
+[target.'cfg(not(any(target_os = "macos", target_os = "redox", windows, target_arch="wasm32", target_os="wasi")))'.dependencies.lazy_static]
 version = "1.0"
 optional = true
 
-[target.'cfg(not(any(target_os = "macos", target_os = "redox", windows, target_arch="wasm32")))'.dependencies.libc]
+[target.'cfg(not(any(target_os = "macos", target_os = "redox", windows, target_arch="wasm32", target_os="wasi")))'.dependencies.libc]
 version = "0.2.107"
 optional = true
 
-[target.'cfg(not(any(target_os = "macos", target_os = "redox", windows, target_arch="wasm32")))'.dependencies.tempfile]
+[target.'cfg(not(any(target_os = "macos", target_os = "redox", windows, target_arch="wasm32", target_os="wasi")))'.dependencies.tempfile]
 version = "3.3"
 optional = true
 
-[target.'cfg(not(any(target_os = "macos", target_os = "redox", windows, target_arch="wasm32")))'.dependencies.wayland-client]
+[target.'cfg(not(any(target_os = "macos", target_os = "redox", windows, target_arch="wasm32", target_os="wasi")))'.dependencies.wayland-client]
 version = "0.31"
 features = ["system"]
 optional = true
 
-[target.'cfg(not(any(target_os = "macos", target_os = "redox", windows, target_arch="wasm32")))'.dependencies.wayland-cursor]
+[target.'cfg(not(any(target_os = "macos", target_os = "redox", windows, target_arch="wasm32", target_os="wasi")))'.dependencies.wayland-cursor]
 version = "0.31"
 optional = true
 
-[target.'cfg(not(any(target_os = "macos", target_os = "redox", windows, target_arch="wasm32")))'.dependencies.wayland-protocols]
+[target.'cfg(not(any(target_os = "macos", target_os = "redox", windows, target_arch="wasm32", target_os="wasi")))'.dependencies.wayland-protocols]
 version = "0.32"
 features = [
     "client",
@@ -202,34 +202,34 @@ features = [
 ]
 optional = true
 
-[target.'cfg(not(any(target_os = "macos", target_os = "redox", windows, target_arch="wasm32")))'.dependencies.x11-dl]
+[target.'cfg(not(any(target_os = "macos", target_os = "redox", windows, target_arch="wasm32", target_os="wasi")))'.dependencies.x11-dl]
 version = "2.19.1"
 optional = true
 
-[target.'cfg(target_arch = "wasm32")'.dependencies.console_error_panic_hook]
+[target.'cfg(all(target_arch = "wasm32", not(target_os = "wasi")))'.dependencies.console_error_panic_hook]
 version = "0.1.7"
 
-[target.'cfg(target_arch = "wasm32")'.dependencies.futures]
+[target.'cfg(all(target_arch = "wasm32", not(target_os = "wasi")))'.dependencies.futures]
 version = "0.3.12"
 
-[target.'cfg(target_arch = "wasm32")'.dependencies.js-sys]
+[target.'cfg(all(target_arch = "wasm32", not(target_os = "wasi")))'.dependencies.js-sys]
 version = "0.3.56"
 
-[target.'cfg(target_arch = "wasm32")'.dependencies.serde]
+[target.'cfg(all(target_arch = "wasm32", not(target_os = "wasi")))'.dependencies.serde]
 version = "1.0.136"
 features = ["derive"]
 
-[target.'cfg(target_arch = "wasm32")'.dependencies.serde_derive]
+[target.'cfg(all(target_arch = "wasm32", not(target_os = "wasi")))'.dependencies.serde_derive]
 version = "1.0.123"
 
-[target.'cfg(target_arch = "wasm32")'.dependencies.wasm-bindgen]
+[target.'cfg(all(target_arch = "wasm32", not(target_os = "wasi")))'.dependencies.wasm-bindgen]
 version = "0.2.79"
 features = ["serde-serialize"]
 
-[target.'cfg(target_arch = "wasm32")'.dependencies.wasm-bindgen-futures]
+[target.'cfg(all(target_arch = "wasm32", not(target_os = "wasi")))'.dependencies.wasm-bindgen-futures]
 version = "0.4.29"
 
-[target.'cfg(target_arch = "wasm32")'.dependencies.web-sys]
+[target.'cfg(all(target_arch = "wasm32", not(target_os = "wasi")))'.dependencies.web-sys]
 version = "0.3.56"
 features = [
     "ImageData",

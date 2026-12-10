@@ -746,7 +746,7 @@ pub fn pump() {
                 }
                 Event::Turn { player, frame, bytes } => g.early.push((player, frame, bytes)),
                 Event::Error(m) => {
-                    #[cfg(target_arch = "wasm32")]
+                    #[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
                     web_sys::console::warn_1(&format!("net: {m}").into());
                     eprintln!("net: {m}");
                     // A client's link to the host closed: the host and everyone with it are gone.

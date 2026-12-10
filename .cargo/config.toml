@@ -1,0 +1,3 @@
+# DOS build (wasm32-wasip1 -> wasm2c): the host pulls the mixer's samples through this export.
+[target.wasm32-wasip1]
+rustflags = ["-C", "link-arg=--export=scbw_audio_take"]

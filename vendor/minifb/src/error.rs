@@ -60,7 +60,7 @@ mod tests {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
 impl From<wasm_bindgen::JsValue> for Error {
     fn from(js_value: wasm_bindgen::JsValue) -> Self {
         Error::UpdateFailed(
