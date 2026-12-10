@@ -787,7 +787,9 @@ impl<'a> Scene<'a> {
             self.msgs.reset(&ui.font);
         }
         let now = self.clock_ms;
-        if let Some(e) = ui.stat_txt.get((std::mem::take(&mut self.error) as usize).wrapping_sub(1)) {
+        let id = std::mem::take(&mut self.error);
+        let table = if id & crate::bw::NETWORK_LINE != 0 { &ui.network } else { &ui.stat_txt };
+        if let Some(e) = table.get(((id & !crate::bw::NETWORK_LINE) as usize).wrapping_sub(1)) {
             self.msgs.error(e.split('\0').next().unwrap_or("").as_bytes(), now);
         }
         for (id, always, min_ms) in std::mem::take(&mut self.st.shown_text) {

@@ -711,3 +711,7 @@ impl State {
         self.units[u as usize].player
     }
 }
+
+/// `shown_error` with this bit: the line is network.tbl's (1-based, the rest of the value),
+/// not stat_txt's; the cheat command's "Cheat Enabled" / "Cheat Disabled" (0x4b1fa0).
+pub const NETWORK_LINE: u16 = 0x8000;
