@@ -3307,6 +3307,29 @@ impl WinInput {
     }
 }
 
+/// Plays what the glue asked of the sound system since the last pass (`glue.cmds`).
+fn apply_audio(glue: &mut Glue, audio: Option<&mut crate::audio::Audio>, files: &Storage, dat: Option<&crate::dat::Dat>) {
+    let cmds = std::mem::take(&mut glue.cmds);
+    let (Some(au), Some(dat)) = (audio, dat) else { return };
+    for cmd in cmds {
+        match cmd {
+            AudioCmd::Sound(id) => au.play_pan(files, dat, id, 99, 0, None),
+            AudioCmd::Music { path, fade } => {
+                au.play_music(files, path);
+                if fade {
+                    au.start_fade_in();
+                }
+            }
+            AudioCmd::Track(i) => au.start_track(files, i),
+            AudioCmd::FadeOutMusic => au.fade_out(),
+            AudioCmd::CreditsVolume(on) => au.credits_volume(on),
+            AudioCmd::StopSounds => au.stop_sounds(),
+            AudioCmd::Wav(d) => au.play_file(d),
+            AudioCmd::StopWavs => au.stop_files(),
+        }
+    }
+}
+
 /// The browser's front end (web.rs `glue_join`): the glue loop as one call per displayed
 /// frame (no cinematics, credits or replays); a game it starts runs inside it until it ends.
 /// `a` holds the storage the glue reads and the assets the game borrows.
@@ -3403,24 +3426,7 @@ pub fn web_frame(a: *mut crate::view::Assets, mut glue: Glue) -> std::io::Result
         if let Some(au) = audio.as_mut() {
             au.tick_fade();
         }
-        for cmd in std::mem::take(&mut glue.cmds) {
-            let (Some(au), Some(dat)) = (audio.as_mut(), dat.as_ref()) else { continue };
-            match cmd {
-                AudioCmd::Sound(id) => au.play_pan(files, dat, id, 99, 0, None),
-                AudioCmd::Music { path, fade } => {
-                    au.play_music(files, path);
-                    if fade {
-                        au.start_fade_in();
-                    }
-                }
-                AudioCmd::Track(i) => au.start_track(files, i),
-                AudioCmd::FadeOutMusic => au.fade_out(),
-                AudioCmd::CreditsVolume(on) => au.credits_volume(on),
-                AudioCmd::StopSounds => au.stop_sounds(),
-                AudioCmd::Wav(d) => au.play_file(d),
-                AudioCmd::StopWavs => au.stop_files(),
-            }
-        }
+        apply_audio(&mut glue, audio.as_mut(), files, dat.as_ref());
         let ms = last.elapsed().as_millis() as u32;
         glue.tick(files, ms);
         last += std::time::Duration::from_millis(ms as u64);
@@ -3531,6 +3537,12 @@ pub fn run(files: &Storage, shot: Option<&str>) -> std::io::Result<()> {
             Top::Cine(list) => {
                 // (Screenshot mode plays none.)
                 let shotmode = win.is_none();
+                // Ours: the front end's music fades out before the movies (it ran on under
+                // them, the main menu's View Intro included); the main menu starts it again
+                // (`music_start`). The fade is played now: the pass's commands would
+                // otherwise wait until after the movies.
+                glue.music_fade_out();
+                apply_audio(&mut glue, audio.as_mut(), files, dat.as_ref());
                 for i in list.into_iter().filter(|_| !shotmode) {
                     // 0x4d4470 starts with 0x4be0b0 (the cursor off).
                     glue.flush_notice();
@@ -3704,24 +3716,7 @@ pub fn run(files: &Storage, shot: Option<&str>) -> std::io::Result<()> {
         if let Some(au) = audio.as_mut() {
             au.tick_fade();
         }
-        for cmd in std::mem::take(&mut glue.cmds) {
-            let (Some(au), Some(dat)) = (audio.as_mut(), dat.as_ref()) else { continue };
-            match cmd {
-                AudioCmd::Sound(id) => au.play_pan(files, dat, id, 99, 0, None),
-                AudioCmd::Music { path, fade } => {
-                    au.play_music(files, path);
-                    if fade {
-                        au.start_fade_in();
-                    }
-                }
-                AudioCmd::Track(i) => au.start_track(files, i),
-                AudioCmd::FadeOutMusic => au.fade_out(),
-                AudioCmd::CreditsVolume(on) => au.credits_volume(on),
-                AudioCmd::StopSounds => au.stop_sounds(),
-                AudioCmd::Wav(d) => au.play_file(d),
-                AudioCmd::StopWavs => au.stop_files(),
-            }
-        }
+        apply_audio(&mut glue, audio.as_mut(), files, dat.as_ref());
         // Whole ms only; the remainder stays in `last` for the next pass.
         let ms = last.elapsed().as_millis() as u32;
         glue.tick(files, ms);
