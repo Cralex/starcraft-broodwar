@@ -4,7 +4,7 @@
 #   FRAMES=500 SHOTS=100:F100.PPM dos/run-dosbox.sh   automated test run (no sound, exits)
 set -e
 ROOT="$(cd -P "$(dirname "$0")/.." && pwd)"
-GAME="$ROOT/game"
+GAME="${GAME:-$ROOT/game}"
 cp "$ROOT/${EXE:-build/dos/scbw.exe}" "$GAME/SCBW.EXE"
 cp "$ROOT/toolchain/cwsdpmi/bin/CWSDPMI.EXE" "$GAME/CWSDPMI.EXE"
 CONF="$ROOT/build/run.conf"

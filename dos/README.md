@@ -148,7 +148,8 @@ small MPQ files. Sleeps busy-wait (a DPMI yield in DOSBox-X waits for the next 5
 ## Test hooks
 
 Environment variables for unattended runs (`dos/run-dosbox.sh` passes these through: `FRAMES`,
-`SHOTS`, `SCRIPT`, `WAV`, `AUTOTYPE`, `MUTE`, `ARGS`, `EXE`, `CONF_SED`, and `ENV` for any
+`SHOTS`, `SCRIPT`, `WAV`, `AUTOTYPE`, `MUTE`, `ARGS`, `EXE`, `CONF_SED`, `GAME` (another game
+directory), and `ENV` for any
 others, e.g. `ENV="SCBW_TRACE=1"`):
 - `SCBW_FRAMES=n` exits after n frames.
 - `SCBW_SHOTS=100:F100.PPM,...` saves screenshots.
