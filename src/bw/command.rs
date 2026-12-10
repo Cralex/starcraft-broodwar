@@ -1462,8 +1462,9 @@ impl State {
     /// a network game (0x57f0b4; not modelled). Changed fog bits clear the map's
     /// explored / visible bytes; 0x10 (+10000 minerals and gas), 0x40000 (+500 minerals),
     /// 0x80000 (+500 gas) and 0x8 (every upgrade up a level) are one-shot, clear
-    /// themselves, and apply to the human players (type 2). A change shows stat_txt 0x41
-    /// ("cheat enabled"), or 0x42 if the value dropped, on the error line.
+    /// themselves, and apply to the human players (type 2). A change shows network.tbl 0x41
+    /// ("Cheat Enabled"), or 0x42 ("Cheat Disabled") if the value dropped, on the error line
+    /// (`NETWORK_LINE`: not stat_txt, whose 0x41 is "Protoss Probe").
     // ponytail: the redraw flags at the end (0x68c1b0, 0x68ac74, ...) and the error
     // line's redraw buffer fill are not ported.
     /// 0x4c0ad0 (command 0x12) runs this when the game template allows cheats
@@ -1519,7 +1520,7 @@ impl State {
             }
         }
         if changed {
-            self.shown_error = if self.game_options < old { 0x42 } else { 0x41 };
+            self.shown_error = crate::bw::NETWORK_LINE | if self.game_options < old { 0x42 } else { 0x41 };
         }
     }
 
