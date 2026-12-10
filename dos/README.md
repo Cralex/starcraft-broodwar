@@ -4,14 +4,30 @@ StarCraft: Brood War 1.16.1 running as a 32-bit DOS program (DJGPP + CWSDPMI): n
 The game logic and front end are [scbw](https://github.com/icedstew/starcraft-broodwar), a Rust
 reimplementation of 1.16.1. Its code is built for WebAssembly, translated to C by `wasm2c`, and
 compiled with the DJGPP cross compiler together with a small DOS host written in C. The game data
-comes from the original files (`SC Classic Installer.exe`, extracted to `game/` in the repository
-root; it is not in the repository, and `game/`, `build/` and `toolchain/` are ignored by git).
-The commands below run from the repository root.
+comes from the original installer (see Game data); it is not in the repository, and `game/`,
+`build/` and `toolchain/` are ignored by git. The commands below run from the repository root.
 
 ```
 scbw (Rust) --cargo--> scbw.wasm (wasm32-wasip1) --wasm2c--> C --DJGPP gcc--> SCBW.EXE
                                                                   + dos/host/*.c
 ```
+
+## Game data
+
+The game reads the original 1.16.1 files from `game/`. They come from `SC Classic Installer.exe`
+(StarCraft and Brood War with every patch up to 1.16.1), which keeps its files in an MPQ archive
+appended to the program. scbw takes what the game needs from it, without running the installer
+(on macOS, Linux or Windows; about 1 GB, a few seconds):
+
+```sh
+cargo run --release -- installer "/path/to/SC Classic Installer.exe" game
+```
+
+It writes the data archives (`StarDat.mpq`, `BrooDat.mpq`, `StarCraft.mpq`, `BroodWar.mpq`),
+`Patch_rt.mpq`, `storm.dll` and `StarCraft.exe` from 1.16.1 (the sound volume table is read from
+it), `patch.txt`, the fonts (`font/`) and the maps (`maps/`). The DOS build also needs
+`CWSDPMI.EXE`, which `dos/run-dosbox.sh` copies from `toolchain/cwsdpmi`; to run it elsewhere,
+copy `build/dos/scbw.exe` and `CWSDPMI.EXE` into the game directory.
 
 ## Play
 

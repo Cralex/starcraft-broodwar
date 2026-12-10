@@ -22,6 +22,7 @@ mod fog;
 mod screen;
 mod game;
 mod glue;
+mod installer;
 mod grid;
 mod grp;
 mod hpbar;
@@ -72,6 +73,14 @@ fn main() -> std::io::Result<()> {
         let list = m.read("(listfile)")?;
         print!("{}", String::from_utf8_lossy(&list));
         return Ok(());
+    }
+    // installer <installer.exe> <dir>: a game directory from Blizzard's free installer
+    // (`installer.rs`).
+    if args.first().map(String::as_str) == Some("installer") {
+        let [_, exe, dir] = &args[..] else {
+            return Err(std::io::Error::other("usage: scbw installer <SC Classic Installer.exe> <game dir>"));
+        };
+        return installer::run(exe.as_ref(), dir.as_ref());
     }
     if args.first().map(String::as_str) == Some("mpqx") {
         let m = mpq::Mpq::open(args[1].as_ref())?;
