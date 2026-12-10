@@ -6,8 +6,14 @@
 //!   and the loose fonts (`font\`);
 //! - `v1161\`: Patch_rt.mpq, storm.dll and StarCraft.exe (1.16.1: its volume table is read);
 //! - `multimaps\`: the maps, as `maps\` (with their folders).
+//!
+//! `--short`: every name is a DOS 8.3 name, for DOS without a long file name driver. A
+//! name that already is one is kept (in capitals); StarCraft.mpq and StarCraft.exe become
+//! STARCRAF.MPQ / .EXE, as DOS cuts the names the game asks for; a map gets a name of its
+//! own made from its long one, e.g. `(4)Blood Bath.scm` -> `(4)BLOOD.SCM`.
 
 use crate::mpq::Mpq;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::Path;
 
@@ -27,7 +33,7 @@ fn target(name: &str) -> Option<String> {
     file("multimaps\\").map(|rest| format!("maps\\{rest}"))
 }
 
-pub fn run(installer: &Path, dir: &Path) -> io::Result<()> {
+pub fn run(installer: &Path, dir: &Path, short: bool) -> io::Result<()> {
     let m = Mpq::open(installer)?;
     let list = m.read("(listfile)").map_err(|_| io::Error::other("no file list: not the StarCraft installer?"))?;
     let names: Vec<String> = String::from_utf8_lossy(&list).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
@@ -39,7 +45,9 @@ pub fn run(installer: &Path, dir: &Path) -> io::Result<()> {
         }
     }
     let (mut n, mut bytes) = (0usize, 0u64);
+    let mut names = ShortNames::default();
     for (name, t) in &picked {
+        let t = if short { names.path(t) } else { t.clone() };
         let out = dir.join(t.replace('\\', "/"));
         if let Some(parent) = out.parent() {
             std::fs::create_dir_all(parent)?;
@@ -56,9 +64,82 @@ pub fn run(installer: &Path, dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// The characters kept in a short name (DOS allows a few more).
+fn short_char(c: char) -> Option<char> {
+    let c = c.to_ascii_uppercase();
+    (c.is_ascii_alphanumeric() || "()_-!#$%&@^{}~".contains(c)).then_some(c)
+}
+
+/// `name` as an 8.3 name, if it is one already (in capitals).
+fn as_short(name: &str) -> Option<String> {
+    let (base, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+    let ok = |s: &str, max: usize| s.len() <= max && s.chars().all(|c| short_char(c).is_some());
+    (!base.is_empty() && ok(base, 8) && ok(ext, 3)).then(|| name.to_ascii_uppercase())
+}
+
+/// Short names for the paths written, unique in each directory.
+#[derive(Default)]
+struct ShortNames {
+    /// (directory, long name) -> short name.
+    given: HashMap<(String, String), String>,
+    /// (directory, short name) taken.
+    taken: HashSet<(String, String)>,
+}
+
+impl ShortNames {
+    fn path(&mut self, path: &str) -> String {
+        let mut out = String::new();
+        for part in path.split('\\') {
+            let short = self.name(&out, part);
+            if !out.is_empty() {
+                out.push('\\');
+            }
+            out.push_str(&short);
+        }
+        out
+    }
+
+    fn name(&mut self, dir: &str, long: &str) -> String {
+        if let Some(s) = self.given.get(&(dir.to_string(), long.to_ascii_lowercase())) {
+            return s.clone();
+        }
+        let (base, ext) = long.rsplit_once('.').unwrap_or((long, ""));
+        let ext: String = ext.chars().filter_map(short_char).take(3).collect();
+        let with_ext = |b: &str| if ext.is_empty() { b.to_string() } else { format!("{b}.{ext}") };
+        let mut short = as_short(long).unwrap_or_else(|| {
+            let b: String = base.chars().filter_map(short_char).take(8).collect();
+            with_ext(if b.is_empty() { "_" } else { &b })
+        });
+        // Taken: the base ends in ~1, ~2, ...
+        let b: String = base.chars().filter_map(short_char).collect();
+        let mut i = 1;
+        while self.taken.contains(&(dir.to_string(), short.clone())) {
+            let tail = format!("~{i}");
+            let keep: String = b.chars().take(8 - tail.len()).collect();
+            short = with_ext(&format!("{keep}{tail}"));
+            i += 1;
+        }
+        self.taken.insert((dir.to_string(), short.clone()));
+        self.given.insert((dir.to_string(), long.to_ascii_lowercase()), short.clone());
+        short
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::target;
+    use super::{target, ShortNames};
+
+    #[test]
+    fn short_names() {
+        let mut n = ShortNames::default();
+        assert_eq!(n.path("StarDat.mpq"), "STARDAT.MPQ");
+        assert_eq!(n.path("StarCraft.mpq"), "STARCRAF.MPQ");
+        assert_eq!(n.path("font\\font16.fnt"), "FONT\\FONT16.FNT");
+        assert_eq!(n.path("maps\\(4)Blood Bath.scm"), "MAPS\\(4)BLOOD.SCM");
+        assert_eq!(n.path("maps\\(4)Blood Bath 2.scm"), "MAPS\\(4)BLO~1.SCM");
+        assert_eq!(n.path("maps\\oldladder\\(2)Solar Station.scm"), "MAPS\\OLDLADDE\\(2)SOLAR.SCM");
+        assert_eq!(n.path("maps\\oldladder\\(4)Opposing City States '98.scm"), "MAPS\\OLDLADDE\\(4)OPPOS.SCM");
+    }
 
     #[test]
     fn targets() {

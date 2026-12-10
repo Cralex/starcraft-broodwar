@@ -29,6 +29,20 @@ it), `patch.txt`, the fonts (`font/`) and the maps (`maps/`). The DOS build also
 `CWSDPMI.EXE`, which `dos/run-dosbox.sh` copies from `toolchain/cwsdpmi`; to run it elsewhere,
 copy `build/dos/scbw.exe` and `CWSDPMI.EXE` into the game directory.
 
+For DOS without long file names (no LFN driver, `lfn=false`), add `--short`: every file and
+folder gets an 8.3 name. `StarCraft.mpq` and `StarCraft.exe` become `STARCRAF.MPQ` / `.EXE`,
+which is what DOS opens when the game asks for the long names, and each map gets a unique
+name made from its long one (`(4)Blood Bath.scm` -> `(4)BLOOD.SCM`, a clash -> `(4)BLO~1.SCM`).
+Checked in DOSBox-X with `lfn=false`: the campaign, custom games, IDs, settings and replays.
+What changes:
+- The map list shows the short file names; the map's title, description and details are
+  its own, as before.
+- The files the game creates are cut to 8.3 by DOS (`scbw_registry.txt` is `SCBW_REG.TXT`,
+  `LastReplay.rep` is `LASTREPL.REP`): fine, as they are opened the same way. But an ID, a
+  saved game or a replay is a file named after what the player types: keep those names to 8
+  letters or digits. Longer ones share a file when their first 8 characters are the same, and
+  spaces or `+ , ; = [ ]` are not allowed in 8.3 names.
+
 ## Play
 
 ```sh
@@ -52,8 +66,8 @@ Requirements:
 - 64 MB of memory or more (the game itself uses about 30-75 MB; DOSBox-X is set to 256 MB).
   Music and movies are streamed from the MPQs, not read into memory whole.
 - A Sound Blaster 16 (from the `BLASTER` variable) for sound. Set `SCBW_MUTE=1` for none.
-- Long file names, which DOSBox-X provides (`lfn=true`). On real DOS, load a driver such as
-  DOSLFN, since the maps have long names.
+- Long file names, which DOSBox-X provides (`lfn=true`), or a driver such as DOSLFN; without
+  them, a game directory with 8.3 names (see Game data).
 - `CWSDPMI.EXE` next to `SCBW.EXE`.
 
 ## Speed

@@ -21,8 +21,11 @@ impl Storage {
         for name in ARCHIVES {
             // File names differ in case between releases.
             let found = std::fs::read_dir(dir)?.flatten().find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name));
-            if let Some(e) = found {
-                archives.push(Mpq::open(&e.path())?);
+            // Else by name: DOS without long file names lists StarCraft.mpq as STARCRAF.MPQ,
+            // and opens it when asked for the long name (it cuts names to 8.3).
+            let path = found.map(|e| e.path()).or_else(|| Some(dir.join(name)).filter(|p| p.is_file()));
+            if let Some(p) = path {
+                archives.push(Mpq::open(&p)?);
             }
         }
         if archives.is_empty() {

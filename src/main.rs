@@ -74,13 +74,15 @@ fn main() -> std::io::Result<()> {
         print!("{}", String::from_utf8_lossy(&list));
         return Ok(());
     }
-    // installer <installer.exe> <dir>: a game directory from Blizzard's free installer
-    // (`installer.rs`).
+    // installer [--short] <installer.exe> <dir>: a game directory from Blizzard's free
+    // installer (`installer.rs`); --short: DOS 8.3 names.
     if args.first().map(String::as_str) == Some("installer") {
-        let [_, exe, dir] = &args[..] else {
-            return Err(std::io::Error::other("usage: scbw installer <SC Classic Installer.exe> <game dir>"));
+        let short = args.iter().any(|a| a == "--short");
+        let rest: Vec<&String> = args[1..].iter().filter(|a| *a != "--short").collect();
+        let [exe, dir] = rest[..] else {
+            return Err(std::io::Error::other("usage: scbw installer [--short] <SC Classic Installer.exe> <game dir>"));
         };
-        return installer::run(exe.as_ref(), dir.as_ref());
+        return installer::run(exe.as_ref(), dir.as_ref(), short);
     }
     if args.first().map(String::as_str) == Some("mpqx") {
         let m = mpq::Mpq::open(args[1].as_ref())?;
