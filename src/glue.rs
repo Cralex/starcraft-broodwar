@@ -1988,12 +1988,16 @@ impl Glue {
     }
 
     /// The left button went down over a glue button (0x4e0d40, mouse inside, not yet
-    /// pressed): hook 0, the control becomes pressed, hook 1.
+    /// pressed): hook 0, the control becomes pressed, hook 1. A light-up button (type 14,
+    /// 0x4e1970 from event 4 of 0x4e1a70) runs hook 0 only: its press sounds 0xa6.
     pub fn mouse_down(&mut self) {
         let top = self.popup.as_ref().or(self.dlg.as_ref());
         let hit = top.and_then(|(d, _)| d.hit(self.mouse.0, self.mouse.1).map(|i| &d.controls[i]));
-        if hit.is_some_and(|c| matches!(c.ty, 1 | 2) && c.flags & crate::dlg::flag::DISABLED == 0) {
+        let ty = hit.filter(|c| c.flags & crate::dlg::flag::DISABLED == 0).map(|c| c.ty);
+        if matches!(ty, Some(1 | 2 | 14)) {
             self.glue_sound_hook(0);
+        }
+        if matches!(ty, Some(1 | 2)) {
             self.glue_sound_hook(1);
         }
     }
