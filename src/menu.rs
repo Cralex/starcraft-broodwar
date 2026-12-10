@@ -32,6 +32,34 @@ pub struct Settings {
     pub tip: i16,
 }
 
+/// A game's settings, saved (`Settings::save`) when the game is done with them.
+/// `speed`: the game speed setting as loaded, and the speed the game started at (ours: every
+/// game starts at Fastest, see `view`): a speed still at the start's is not the player's
+/// choice, and the setting is kept.
+pub struct SavedSettings(pub Settings, pub Option<(i16, i16)>);
+
+impl std::ops::Deref for SavedSettings {
+    type Target = Settings;
+    fn deref(&self) -> &Settings {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for SavedSettings {
+    fn deref_mut(&mut self) -> &mut Settings {
+        &mut self.0
+    }
+}
+
+impl Drop for SavedSettings {
+    fn drop(&mut self) {
+        if let Some((setting, _)) = self.1.filter(|&(_, start)| self.0.game_speed == start) {
+            self.0.game_speed = setting;
+        }
+        self.0.save();
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         // 0x420640 (table 0x519f68; the registry values 0x4206a0 are not read): speed 4,
@@ -65,7 +93,7 @@ const OPTION_TABLE: [(u8, &str, u32, u32, u32, u32); 16] = [
 impl Settings {
     /// The settings at the start: the defaults (0x420640), then the registry values
     /// (0x4206a0, the "Starcraft" key), the options of 0x480c20 and the CPUThrottle of
-    /// 0x481cf0. 1.16.1 never writes these values itself; they are set outside the game.
+    /// 0x481cf0. They are written back by `save`.
     pub fn load() -> Settings {
         let mut s = Settings::default();
         s.read_table();
@@ -103,6 +131,34 @@ impl Settings {
                 self.sound_flags |= mask;
             }
         }
+    }
+
+    /// The writers 1.16.1 registers at startup (0x4f6100) and runs as it exits:
+    /// 0x4205e0 (the table 0x519f68: numbers as they are, flags as `0x6cdfec & mask`),
+    /// 0x480a90 (Gamma, ColorCycle, UnitPortraits) and 0x481ae0 (CPUThrottle). The
+    /// multiplayer scroll speeds (0x6cdff0 / 0x6cdff4) are not kept here: their values stay.
+    /// Ours: a game keeps its own `Settings` (loaded as it starts), so it saves them as it
+    /// ends, where 1.16.1's globals simply live on until the exit.
+    pub fn save(&self) {
+        let mut vals: Vec<(&str, u32)> = Vec::new();
+        for &(kind, name, _, _, _, mask) in OPTION_TABLE.iter() {
+            let v = match name {
+                "speed" => self.game_speed as i32 as u32,
+                "mscroll" => self.mouse_scroll as i32 as u32,
+                "kscroll" => self.key_scroll as i32 as u32,
+                "music" => self.music as i32 as u32,
+                "sfx" => self.digital as i32 as u32,
+                "tipnum" => self.tip as i32 as u32,
+                _ if kind == 2 => self.sound_flags & mask,
+                _ => continue,
+            };
+            vals.push((name, v));
+        }
+        vals.push(("Gamma", self.gamma as i32 as u32));
+        vals.push(("ColorCycle", self.color_cycling as u32));
+        vals.push(("UnitPortraits", self.portraits as i32 as u32));
+        vals.push(("CPUThrottle", self.cpu_throttle as u32));
+        crate::registry::save_values(&vals);
     }
 
     /// 0x480c20: Gamma (60 ..= 140, else 100), ColorCycle (default 1) and UnitPortraits
