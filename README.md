@@ -1,3 +1,16 @@
+> **This fork (`dos` branch): StarCraft: Brood War on DOS.** scbw is built for WebAssembly,
+> translated to C with `wasm2c` and compiled with DJGPP, with a small DOS host (VESA, mouse,
+> keyboard, Sound Blaster 16). It runs in DOSBox-X at about full speed.
+>
+> ```sh
+> cargo run --release -- installer "/path/to/SC Classic Installer.exe" game   # game data
+> dos/gen.sh && dos/build-dos.sh                                              # build/dos/scbw.exe
+> dos/run-dosbox.sh                                                           # play in DOSBox-X
+> ```
+>
+> Toolchains, requirements, what changed and known issues: **[dos/README.md](dos/README.md)**.
+> Upstream: [icedstew/starcraft-broodwar](https://github.com/icedstew/starcraft-broodwar); its README follows.
+
 # scbw
 
 Open-source reimplementation of StarCraft: Brood War 1.16.1 in Rust: a function-by-function port of the
