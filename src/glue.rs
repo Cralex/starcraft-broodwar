@@ -3524,8 +3524,17 @@ pub fn run(files: &Storage, shot: Option<&str>) -> std::io::Result<()> {
             return Ok(());
         }
     }
+    // Ours: the time a movie or a game took is not the glue's: its timers (WM_TIMER, which
+    // does not pile up) go on from the next pass, where otherwise the first pass after a
+    // mission would step the screen's animations through the whole game's duration.
+    let mut away = false;
     loop {
-        match glue.top_step(files) {
+        if std::mem::take(&mut away) {
+            last = web_time::Instant::now();
+        }
+        let top = glue.top_step(files);
+        away = !matches!(top, Top::Glue);
+        match top {
             Top::Glue => {}
             Top::Quit => return Ok(()),
             Top::Cine(list) => {
